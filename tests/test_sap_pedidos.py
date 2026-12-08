@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from src.erros import AnexoFalhouError
+from src.erros import AnexoFalhouError, PedidoNaoGravadoError
 from src.sap import seletores as sel
 from src.sap.dialogo_arquivo import DialogoArquivo, TarefaDialogo
 from src.sap.exceptions import (ElementoSapNaoEncontradoError, PedidoBloqueadoError,
@@ -15,6 +15,14 @@ from src.sap.pedidos import SapPedidos
 
 class com_error(Exception):  # o nome da classe é o que o código procura
     pass
+
+
+@pytest.fixture(autouse=True)
+def _arquivos_de_teste(tmp_path, monkeypatch):
+    """`anexar` confere se o arquivo existe e é legível; os testes usam arquivos pequenos de verdade."""
+    for nome in ("COA.pdf", "COA2.pdf", "x.pdf"):
+        (tmp_path / nome).write_bytes(b"%PDF-1.4 teste")
+    monkeypatch.chdir(tmp_path)
 
 
 class El:
@@ -29,9 +37,23 @@ class El:
         if self.id == sel.BTN_OUTRO_PEDIDO:
             self.s.dialogo_pedido = True
             self.s.popups = 1
+        if self.id == sel.BTN_GRAVAR and self.s.gravacoes:
+            r = self.s.gravacoes.pop(0)          # próximo resultado "roteirizado" do Gravar
+            sb = self.s.el("wnd[0]/sbar")
+            sb.MessageType, sb.Text = r.get("tipo", "S"), r.get("texto", "")
+            if r.get("popup"):
+                titulo, botao = r["popup"]
+                self.s.popups, self.s.popup_gravar = 1, botao
+                self.s.el("wnd[1]").Text = titulo
+        if self.id in (sel.BTN_POPUP_SIM, sel.BTN_POPUP_CONFIRMAR):
+            self.s.popups, self.s.popup_gravar = 0, None
 
     def sendVKey(self, k):
         self.s.eventos.append(("vkey", self.id, k))
+        if self.id == "wnd[0]" and self.s.el("wnd[0]/tbar[0]/okcd").text == "/n":
+            self.s.transacao = "SESSION_MANAGER"      # /n + Enter volta à tela inicial do SAP
+        if self.id == "wnd[1]" and self.s.popup_gravar is not None:
+            self.s.popups, self.s.popup_gravar = 0, None       # Enter fecha o popup de gravação
         if self.id == "wnd[1]" and self.s.dialogo_pedido:
             campo = self.s.el(sel.CAMPO_PEDIDO_DIALOGO).text
             msg = self.s.mensagens.get(campo)
@@ -88,6 +110,8 @@ class SessaoFalsa:
         self.eventos, self.mensagens, self.anexos = [], {}, []
         self.tem_grid, self.erro_ao_criar = True, None
         self.dialogo_pedido, self.popups = False, 0
+        self.gravacoes: list[dict] = []        # resultados sucessivos do botão Gravar
+        self.popup_gravar = None               # None | "sim" | "confirmar" | "nenhum" (botões do popup)
         self.itens_invalidos: set[str] = set()
         self.menu_aberto = False
         self.menu_trava_aberto = False   # True = simula o menu aberto recusando novo pressContextButton
@@ -130,6 +154,10 @@ class SessaoFalsa:
         if id_.startswith("wnd[1]") and id_ == "wnd[1]" and not self.popups:
             raise com_error("The control could not be found by id")
         if id_ == "wnd[0]/INEXISTENTE":
+            raise com_error("The control could not be found by id")
+        if id_ == sel.BTN_POPUP_SIM and self.popup_gravar != "sim":
+            raise com_error("The control could not be found by id")
+        if id_ == sel.BTN_POPUP_CONFIRMAR and self.popup_gravar not in ("sim", "confirmar"):
             raise com_error("The control could not be found by id")
         return self.el(id_)
 
@@ -194,7 +222,7 @@ def test_listar_anexos_sem_grid_devolve_vazio(s, sap):
 
 
 def test_anexar_inicia_o_dialogo_ANTES_de_acionar_o_menu(s, sap):
-    sap.anexar(Path("/tmp/COA.pdf"))
+    sap.anexar(Path("COA.pdf"))
     ordem = [e[0] for e in s.eventos if e[0] in ("dialogo.iniciar", "ctx_item")]
     assert ordem == ["dialogo.iniciar", "ctx_item"]
     assert ("ctx_item", sel.GOS_CRIAR_ANEXO) in s.eventos
@@ -249,12 +277,13 @@ def test_encerrar_sai_da_transacao_para_soltar_o_bloqueio(s, sap):
     sap.abrir_pedido("4500001001")
     assert s.transacao == "ME22N"
     sap.encerrar()
-    assert s.transacao == "SESSION_MANAGER" and ("start", "SESSION_MANAGER") in s.eventos
+    assert s.el("wnd[0]/tbar[0]/okcd").text == "/n" and ("vkey", "wnd[0]", 0) in s.eventos
+    assert s.transacao == "SESSION_MANAGER"
 
 
 def test_encerrar_sem_ter_aberto_nada_nao_faz_nada(s, sap):
     sap.encerrar()
-    assert ("start", "SESSION_MANAGER") not in s.eventos
+    assert not [e for e in s.eventos if e[0] == "vkey"]        # nada digitado: nunca abriu pedido
 
 
 def test_encerrar_nunca_levanta_mesmo_com_sessao_morta(s, sap):
@@ -372,3 +401,63 @@ def test_achar_grid_sem_a_janela_devolve_none():
 def test_titulos_com_coluna_diferente_da_configurada_usa_o_cabecalho(s):
     sap = SapPedidos(SapNavigation(s), DialogoFalso(s), "ME22N", timeout=1)
     assert sap._titulos_da_tabela(GridDescoberto(sub="GridView")) == ["x", "COA_lote1"]
+
+
+# ------------------------------------------------------------------ gravar o pedido (Ctrl+S)
+def test_gravar_pedido_aperta_gravar_e_devolve_a_mensagem(s, sap):
+    s.gravacoes = [{"tipo": "S", "texto": "Pedido normal 4501049755 modificado"}]
+    assert sap.gravar_pedido() == "Pedido normal 4501049755 modificado"
+    assert [e for e in s.eventos if e == ("press", sel.BTN_GRAVAR)] == [("press", sel.BTN_GRAVAR)]
+
+
+def test_gravar_sem_alteracoes_tambem_e_sucesso(s, sap):
+    s.gravacoes = [{"tipo": "I", "texto": "Nenhuma alteração foi efetuada"}]
+    assert "Nenhuma alteração" in sap.gravar_pedido()
+
+
+def test_popup_ao_gravar_e_confirmado_com_sim(s, sap):
+    s.gravacoes = [{"tipo": "S", "texto": "ok", "popup": ("Gravar pedido", "sim")}]
+    sap.gravar_pedido()
+    assert ("press", sel.BTN_POPUP_SIM) in s.eventos and s.popups == 0
+
+
+def test_popup_so_com_confirmar_usa_o_check(s, sap):
+    s.gravacoes = [{"tipo": "S", "texto": "ok", "popup": ("Aviso", "confirmar")}]
+    sap.gravar_pedido()
+    assert ("press", sel.BTN_POPUP_CONFIRMAR) in s.eventos and ("press", sel.BTN_POPUP_SIM) not in s.eventos
+
+
+def test_popup_sem_botoes_conhecidos_recebe_enter(s, sap):
+    s.gravacoes = [{"tipo": "S", "texto": "ok", "popup": ("Estranho", "nenhum")}]
+    sap.gravar_pedido()
+    assert ("vkey", "wnd[1]", 0) in s.eventos and s.popups == 0
+
+
+def test_aviso_ao_gravar_pede_para_confirmar_gravando_de_novo(s, sap):
+    s.gravacoes = [{"tipo": "W", "texto": "Preço fora da faixa"}, {"tipo": "S", "texto": "Pedido modificado"}]
+    assert sap.gravar_pedido() == "Pedido modificado"
+    assert len([e for e in s.eventos if e == ("press", sel.BTN_GRAVAR)]) == 2
+
+
+def test_aviso_que_nao_sai_depois_de_3_tentativas_e_erro(s, sap):
+    s.gravacoes = [{"tipo": "W", "texto": "Preço fora da faixa"}] * 3
+    with pytest.raises(PedidoNaoGravadoError, match="continuou exibindo aviso"):
+        sap.gravar_pedido()
+
+
+def test_erro_ao_gravar_nao_e_escondido(s, sap):
+    s.gravacoes = [{"tipo": "E", "texto": "Campo obrigatório não preenchido"}]
+    with pytest.raises(PedidoNaoGravadoError, match="Campo obrigatório"):
+        sap.gravar_pedido()
+
+
+def test_gravar_com_sessao_morta_vira_sessao_perdida(s, sap):
+    s.morta = True
+    with pytest.raises(SessaoSapPerdidaError):
+        sap.gravar_pedido()
+
+
+def test_botao_gravar_inexistente_aponta_para_os_seletores(s, sap, monkeypatch):
+    monkeypatch.setattr(sel, "BTN_GRAVAR", "wnd[0]/INEXISTENTE")
+    with pytest.raises(ElementoSapNaoEncontradoError, match="gravar_pedido"):
+        sap.gravar_pedido()

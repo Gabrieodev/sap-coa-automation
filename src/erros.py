@@ -54,5 +54,10 @@ class AnexoNaoConfirmadoError(ErroDeItem):
     tecnico = True
 
 
+class PedidoNaoGravadoError(ErroDeItem):
+    """Os anexos foram enviados, mas o SAP não gravou o pedido (sem gravar, os anexos se perdem)."""
+    tecnico = True
+
+
 class PlanilhaError(ErroFatal):
     """Planilha de controle ausente, ilegível ou sem as colunas obrigatórias."""

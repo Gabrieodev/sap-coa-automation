@@ -11,6 +11,12 @@ O script scripts/diagnostico_sap.py ajuda a conferir cada passo.
 BTN_OUTRO_PEDIDO = "wnd[0]/tbar[1]/btn[17]"                                   # "Outro pedido" (Shift+F5)
 CAMPO_PEDIDO_DIALOGO = "wnd[1]/usr/subSUB0:SAPLMEGUI:0003/ctxtMEPO_SELECT-EBELN"
 
+# --- Gravar o pedido (ícone "Gravar", Ctrl+S) ---
+# Na ME22N os anexos criados em Serviços para objeto só ficam no pedido depois de GRAVAR.
+BTN_GRAVAR = "wnd[0]/tbar[0]/btn[11]"
+BTN_POPUP_SIM = "wnd[1]/usr/btnSPOP-OPTION1"      # 1ª opção ("Sim") dos popups padrão de confirmação
+BTN_POPUP_CONFIRMAR = "wnd[1]/tbar[0]/btn[0]"     # ✓ (Enter) de qualquer popup
+
 # --- Serviços para objeto (GOS) ---
 GOS_BARRA = "wnd[0]/titl/shellcont/shell"
 GOS_MENU = "%GOS_TOOLBOX"

@@ -78,6 +78,15 @@ class Config:
     # --- SAP ---
     transacao: str = "ME22N"          # alteração de pedido: é nela que se anexa (a ME23N só exibe)
     timeout_sap: int = 30            # s esperando o SAP ficar livre
+    # Na ME22N o anexo só persiste se o PEDIDO for gravado (Ctrl+S). Depois de anexar tudo o robô grava,
+    # reabre o pedido e confere a lista. (False = não grava: os anexos se perdem ao sair da transação.)
+    gravar_pedido_apos_anexar: bool = True
+    verificar_apos_gravar: bool = True
+    # Aviso "Segurança SAPGUI": o robô marca "Memorizar minha decisão" e clica em Permitir.
+    memorizar_decisao_seguranca: bool = True
+    # Guardião: thread que aceita sozinha os avisos de segurança do SAP GUI durante TODA a execução
+    # (inclusive os 3 avisos "um script quer acessar o SAP GUI" do início).
+    guardiao_seguranca: bool = True
     timeout_dialogo_arquivo: int = 20  # s esperando a janela "Abrir" do Windows
     espera_janela_seguranca: float = 3.0  # s esperando o aviso "Segurança do SAP GUI" (Permitir) após escolher o arquivo
     coluna_titulo_anexos: str = "BITM_DESCR"  # VALIDAR com scripts/diagnostico_sap.py

@@ -37,6 +37,13 @@ class SapPreguicoso:
     def anexar(self, caminho: Path) -> None:
         self._sap().anexar(caminho)
 
+    def gravar_pedido(self) -> str:
+        return self._sap().gravar_pedido()
+
+    @property
+    def ultima_lista_legivel(self) -> bool:
+        return True if self._real is None else getattr(self._real, "ultima_lista_legivel", True)
+
     def encerrar(self) -> None:
         if self._real is not None:   # nunca conecta só para encerrar
             self._real.encerrar()

@@ -154,7 +154,7 @@ def test_filtro_processar_ignora_o_resto_sem_tocar_em_nada(tmp_path, log):
     sap = SapSimulado()
     r = Processador(cfg, pl, prov, sap, log).executar()
     assert [x.item.pedido for x in r.resultados] == ["4500000001", "4500000004"]
-    assert [c[1] for c in sap.chamadas if c[0] == "abrir"] == ["4500000001", "4500000004"]
+    assert list(dict.fromkeys(c[1] for c in sap.chamadas if c[0] == "abrir")) == ["4500000001", "4500000004"]
 
 
 def test_filtro_ignorar_e_celula_em_branco(tmp_path, log):
@@ -177,8 +177,9 @@ def test_coluna_de_filtro_inexistente_e_recusada(tmp_path, log):
 
 
 # ------------------------------------------------------------------ vários tipos no processador
-def _proc(tmp_path, log, sap, arquivos):
-    cfg = Config(planilha=tmp_path / "base.xlsx", raiz_arquivos=tmp_path / "sp", logs_dir=tmp_path / "logs")
+def _proc(tmp_path, log, sap, arquivos, **cfg_kw):
+    cfg = Config(planilha=tmp_path / "base.xlsx", raiz_arquivos=tmp_path / "sp", logs_dir=tmp_path / "logs",
+                 **cfg_kw)
     criar_planilha(cfg.planilha, [("4500000001", "0226/25", None)])
     for nome in arquivos:
         criar_pdf(cfg.raiz_arquivos / "0226-25", nome)
@@ -279,3 +280,114 @@ def test_falha_ao_encerrar_nao_muda_o_resultado(tmp_path, log):
             raise RuntimeError("sessão caiu")
     r = _proc(tmp_path, log, SapQueFalhaAoEncerrar(), ["COA.pdf"]).executar()
     assert r.contagem() == {CONCLUIDO: 1}
+
+
+# ------------------------------------------------------------------ conferência que não transforma sucesso em ERRO
+def test_tabela_de_anexos_ilegivel_depois_de_anexar_nao_vira_erro(tmp_path, log):
+    """O SAP aceitou o anexo, mas a tabela da 'Lista de anexos' não foi encontrada (devolve []).
+    Antes isso virava ERRO 'Enviado, mas não consta na lista' mesmo com o anexo no pedido."""
+    sap = SapSimulado(lista_ilegivel=True)
+    r = _proc(tmp_path, log, sap, ["COA.pdf"]).executar()
+    assert r.contagem() == {CONCLUIDO: 1}
+    assert "sem conferência" in r.resultados[0].mensagem
+
+
+def test_tabela_legivel_sem_o_arquivo_continua_sendo_erro(tmp_path, log):
+    """Lista lida normalmente e o arquivo não está nela: aí sim é falha de verdade."""
+    sap = SapSimulado(nao_confirma={"4500000001"}, anexos_iniciais={"4500000001": ["OUTRO"]})
+    r = _proc(tmp_path, log, sap, ["COA.pdf"]).executar()
+    assert r.contagem() == {ERRO: 1} and "não consta na lista" in r.resultados[0].mensagem
+
+
+def test_titulo_diferente_do_nome_do_arquivo_confere_pela_contagem(tmp_path, log):
+    """A coluna lida mostra outra coisa (ex.: 'PDF'), mas entrou uma linha por anexo."""
+    sap = SapSimulado(titulo_na_lista="PDF")
+    r = _proc(tmp_path, log, sap, ["COA.pdf", "invoice.pdf"]).executar()
+    assert r.contagem() == {CONCLUIDO: 1} and "contagem" in r.resultados[0].mensagem
+
+
+def test_falha_depois_de_anexar_nao_repete_o_anexo(tmp_path, log):
+    """O anexo entrou, mas a rotina de janelas acusou erro (ex.: demorou). A retentativa não pode duplicar."""
+    sap = SapSimulado(falha_depois_de_anexar={"COA.pdf"})
+    r = _proc(tmp_path, log, sap, ["COA.pdf"]).executar()
+    assert r.contagem() == {CONCLUIDO: 1}
+    assert len([c for c in sap.chamadas if c[0] == "anexar"]) == 1
+
+
+def test_falha_que_nao_anexou_nada_ainda_e_repetida(tmp_path, log):
+    sap = SapSimulado(falha_anexo={"COA.pdf"})
+    r = _proc(tmp_path, log, sap, ["COA.pdf"]).executar()
+    assert r.contagem() == {ERRO: 1}
+    assert len([c for c in sap.chamadas if c[0] == "anexar"]) == 2        # tentativas_anexo = 2
+
+
+def test_sem_lista_confiavel_a_retentativa_acontece_como_antes(tmp_path, log):
+    """Limitação conhecida: com a tabela ilegível não há como saber se entrou, então repete."""
+    sap = SapSimulado(lista_ilegivel=True, falha_depois_de_anexar={"COA.pdf"})
+    r = _proc(tmp_path, log, sap, ["COA.pdf"]).executar()
+    assert len([c for c in sap.chamadas if c[0] == "anexar"]) == 2
+
+
+# ------------------------------------------------------------------ gravar o pedido depois de anexar
+def _tipos(sap):
+    return [c[0] for c in sap.chamadas if c[0] not in ("limpar", "encerrar")]
+
+
+def test_grava_o_pedido_depois_de_anexar_e_reabre_para_conferir(tmp_path, log):
+    sap = SapSimulado(exige_gravar=True)          # como a ME22N: o anexo só persiste ao gravar
+    r = _proc(tmp_path, log, sap, ["COA.pdf", "invoice.pdf"]).executar()
+    assert r.contagem() == {CONCLUIDO: 1} and "[pedido gravado]" in r.resultados[0].mensagem
+    assert _tipos(sap) == ["abrir", "listar", "anexar", "anexar", "gravar", "abrir", "listar"]
+    assert sorted(sap.anexos["4500000001"]) == ["COA", "invoice"]       # persistiu de verdade
+
+
+def test_sem_gravar_os_anexos_se_perdem_e_a_planilha_mentia(tmp_path, log):
+    """Demonstra o defeito: com gravar_pedido_apos_anexar=False o robô diz 'anexado' e nada persiste."""
+    sap = SapSimulado(exige_gravar=True)
+    r = _proc(tmp_path, log, sap, ["COA.pdf"], gravar_pedido_apos_anexar=False).executar()
+    assert r.contagem() == {CONCLUIDO: 1}
+    sap.abrir_pedido("4500000001")                                       # reabrir sem gravar
+    assert sap.listar_anexos() == []
+
+
+def test_pedido_que_nao_grava_vira_erro_dizendo_o_que_foi_enviado(tmp_path, log):
+    sap = SapSimulado(exige_gravar=True, falha_gravar={"4500000001"})
+    r = _proc(tmp_path, log, sap, ["COA.pdf"]).executar()
+    assert r.contagem() == {ERRO: 1}
+    msg = r.resultados[0].mensagem
+    assert "NÃO foi gravado" in msg and "COA.pdf" in msg
+
+
+def test_grava_uma_vez_por_pedido_mesmo_com_varios_arquivos(tmp_path, log):
+    sap = SapSimulado(exige_gravar=True)
+    _proc(tmp_path, log, sap, ["a.pdf", "b.pdf", "c.pdf"]).executar()
+    assert _tipos(sap).count("gravar") == 1 and _tipos(sap).count("anexar") == 3
+
+
+def test_dry_run_nunca_grava(tmp_path, log):
+    sap = SapSimulado(exige_gravar=True)
+    proc = _proc(tmp_path, log, sap, ["COA.pdf"])
+    proc.dry_run = True
+    proc.executar()
+    assert "gravar" not in _tipos(sap) and "anexar" not in _tipos(sap)
+
+
+def test_nada_a_anexar_nao_grava(tmp_path, log):
+    sap = SapSimulado(anexos_iniciais={"4500000001": ["COA"]}, exige_gravar=True)
+    r = _proc(tmp_path, log, sap, ["COA.pdf"]).executar()
+    assert r.contagem() == {CONCLUIDO: 1} and "gravar" not in _tipos(sap)
+
+
+def test_sem_verificar_nao_reabre_o_pedido(tmp_path, log):
+    sap = SapSimulado(exige_gravar=True)
+    r = _proc(tmp_path, log, sap, ["COA.pdf"], verificar_apos_gravar=False).executar()
+    assert "sem conferência" in r.resultados[0].mensagem
+    assert _tipos(sap) == ["abrir", "listar", "anexar", "gravar"]
+    assert sap.anexos["4500000001"] == ["COA"]
+
+
+def test_gravou_mas_o_anexo_nao_persistiu_e_erro(tmp_path, log):
+    """Lista lida depois de reabrir e o arquivo não está lá: é falha de verdade."""
+    sap = SapSimulado(anexos_iniciais={"4500000001": ["OUTRO"]}, nao_confirma={"4500000001"})
+    r = _proc(tmp_path, log, sap, ["COA.pdf"]).executar()
+    assert r.contagem() == {ERRO: 1} and "não consta na lista" in r.resultados[0].mensagem

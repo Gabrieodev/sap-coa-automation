@@ -66,7 +66,7 @@ python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements-dev.txt
 
-python -m pytest                      :: 226 testes, rodam sem SAP
+python -m pytest                      :: 291 testes, rodam sem SAP
 python scripts\gerar_base_ficticia.py :: (re)cria base e pastas de demonstração
 python main.py --simulado             :: roda tudo contra um SAP de mentirinha
 python main.py --simulado --dry-run   :: idem, sem gravar nada (nem na base, nem no CSV)
@@ -128,6 +128,10 @@ Defina por variável de ambiente (ou edite `config.py`). No `cmd`: `set COA_PLAN
 | `COA_GRAVAR_STATUS_NA_PLANILHA` | `sim` = preenche as colunas do robô na cópia da base; `nao` = base só lida, andamento só no CSV | `sim` |
 | `COA_ARQUIVO_ESTADO` | CSV com a memória do robô (sempre gravado) | `data\estado_processamento.csv` |
 | `COA_EXTENSOES_PERMITIDAS` | tipos anexados; vazio = **tudo** da pasta (menos lixo) | todos |
+| `COA_GRAVAR_PEDIDO_APOS_ANEXAR` | grava o pedido (Ctrl+S) depois de anexar; **sem isso os anexos se perdem** na ME22N | `sim` |
+| `COA_VERIFICAR_APOS_GRAVAR` | reabre o pedido depois de gravar e confere a lista de anexos | `sim` |
+| `COA_MEMORIZAR_DECISAO_SEGURANCA` | marca "Memorizar minha decisão" antes de clicar em Permitir | `sim` |
+| `COA_GUARDIAO_SEGURANCA` | thread que aceita sozinha os avisos de segurança do SAP GUI durante toda a execução | `sim` |
 
 * **O robô não baixa nada pela internet.** Ele usa os **links** (`url_base_controle` em `config.py`,
   `COA_URL_PASTA_PROCESSOS`) só para descobrir qual é a pasta correspondente no disco, dentro do que
@@ -343,6 +347,89 @@ arquivo da pasta. A ME22N **bloqueia** o pedido aberto para os demais usuários;
 trocar de pedido, solta o anterior e, ao terminar (inclusive com erro ou Ctrl+C), **sai da transação**
 (volta à tela inicial do SAP) para não deixar o último pedido preso.
 
+### Gravar o pedido (por que os anexos "sumiam")
+
+Na ME22N os anexos criados em *Serviços para objeto* **só ficam no pedido depois de GRAVAR** (ícone
+disquete / Ctrl+S). Sair da transação (`/n`) ou trocar de pedido sem gravar **descarta tudo**, e a
+planilha ficava com "JÁ ANEXADO" sem nada no pedido. Por isso, para cada pedido, o robô agora:
+
+1. anexa todos os arquivos da pasta;
+2. **grava o pedido** (`SapPedidos.gravar_pedido`: botão `wnd[0]/tbar[0]/btn[11]`, confirma popups e
+   repete se o SAP responder com aviso). Erro ao gravar = `ERRO` ("anexos enviados, mas o pedido NÃO foi
+   gravado"), nunca "JÁ ANEXADO";
+3. **reabre o pedido e confere a lista de anexos**: só marca `JÁ ANEXADO` se o que foi gravado aparece
+   lá (a observação ganha `[pedido gravado]`).
+
+Chaves (em `config.py` / variáveis de ambiente): `COA_GRAVAR_PEDIDO_APOS_ANEXAR` (padrão `sim`) e
+`COA_VERIFICAR_APOS_GRAVAR` (padrão `sim`; `nao` = grava e não reabre, mais rápido e sem conferência).
+Se aparecer um popup que o robô não entende ao gravar, o log traz o título dele
+(`Popup ao gravar o pedido: ...`): ajuste `BTN_POPUP_SIM`/`BTN_POPUP_CONFIRMAR` em `seletores.py`.
+
+### Avisos de segurança do SAP GUI
+
+Há dois tipos, e o robô trata os dois sem ninguém clicar:
+
+* **"Segurança SAPGUI" a cada anexo** (botões *Memorizar minha decisão*, *Permitir*, *Rejeitar*): o robô
+  marca **Memorizar minha decisão** e clica em **Permitir** (`COA_MEMORIZAR_DECISAO_SEGURANCA`, padrão
+  `sim`). O clique roda em **thread própria**, porque enquanto o aviso está aberto a chamada de scripting
+  do SAP fica bloqueada. Se o clique falhar, o log mostra as janelas de diálogo visíveis.
+* **"Um script quer acessar o SAP GUI"** (os 3 avisos rápidos do início): o **guardião**
+  (`src/sap/guardiao.py`, `COA_GUARDIAO_SEGURANCA`, padrão `sim`) é ligado **antes** da conexão com o SAP e
+  aceita os avisos de segurança do SAP GUI durante toda a execução. Ele só clica em janelas cujo
+  **título** é de segurança do SAP GUI; uma janela de outro programa com botão "Permitir" é ignorada
+  (aparece só um aviso no log).
+
+**Acabar com os avisos de script na origem.** São opções do SAP GUI do seu usuário (*Alt+F12 →
+Opções → Acessibilidade e scripts → Scripting*: desmarcar "Notificar quando um script se conectar..." e
+"...abrir uma conexão"). Pelo registro, sem administrador:
+
+```powershell
+python scripts\configurar_sap_gui_scripting.py             # só mostra os valores atuais
+python scripts\configurar_sap_gui_scripting.py --aplicar   # desliga os avisos e garante UserScripting=1 (HKCU)
+python scripts\configurar_sap_gui_scripting.py --reverter  # volta a avisar
+```
+Feche e abra o SAP GUI depois. Isso reduz uma proteção do SAP GUI: faça só no PC do robô e combine com a
+TI (se ela impõe a política em HKLM, o valor do usuário é ignorado). A caixa "Memorizar minha decisão"
+pode criar uma regra por arquivo; mesmo assim o robô continua clicando em Permitir.
+
+Requisitos: o robô deve rodar **com o mesmo nível de permissão do SAP GUI** (SAP GUI "como
+administrador" + Python comum = o Windows bloqueia o clique) e a sessão do Windows precisa estar
+**desbloqueada**.
+
+### Se o robô não conectar ao SAP / não abrir a transação
+
+Antes, qualquer falha ao conectar virava "SAP GUI não está aberto". Agora a mensagem diz a causa real e
+traz o erro original do Windows, e falhas passageiras (SAP ocupado, acesso negado enquanto um aviso aguarda
+resposta) são repetidas 4 vezes antes de desistir. Causas e mensagens:
+
+| Mensagem | Significa | O que fazer |
+|---|---|---|
+| `nao foi encontrado em execucao` | o SAP Logon/sessão não está rodando **neste usuário** do Windows | abrir o SAP e logar |
+| `recusou a conexao do script` | acesso negado: aviso de script pendente, ou Python e SAP GUI com permissões diferentes | rodar os dois no mesmo nível (nenhum como administrador) |
+| `SCRIPTING esta DESABILITADO` | o SAP GUI está aberto, mas o scripting está desligado | Alt+F12 → Opções → Acessibilidade e scripts → Scripting → *Habilitar scripts*; ou `configurar_sap_gui_scripting.py --aplicar` |
+| `nenhum ambiente esta logado` / `sem nenhuma sessao` | SAP Logon aberto, sem login | fazer login |
+
+Para ver cada etapa (e o registro do SAP GUI) em segundos:
+
+```powershell
+python scripts\diagnostico_conexao_sap.py          # só olha
+python scripts\diagnostico_conexao_sap.py --abrir  # também abre a ME22N
+```
+**Atenção:** desligar os avisos de script pelas Opções do SAP GUI é diferente de desabilitar o scripting.
+Se desmarcar **"Habilitar scripts"** os avisos somem, mas o robô deixa de funcionar. Se o problema começou
+depois de mexer nessas opções, rode `python scripts\configurar_sap_gui_scripting.py` e confira
+`UserScripting=1`. Como o guardião já aceita os avisos sozinho, você também pode religar os avisos
+(`--reverter`) sem perder a automação.
+
+### Conferência final do anexo
+
+Depois de gravar, o robô reabre o pedido e relê a "Lista de anexos". Se a **tabela não puder ser lida**,
+o resultado `[]` não significa "sem anexos": o robô avisa e marca concluído (o SAP aceitou e gravou), com a
+nota `[sem conferência: tabela de anexos ilegível]`. Se a tabela foi lida e o arquivo não está nela,
+continua sendo `ERRO`. Se os títulos não batem com o nome do arquivo mas a **contagem** subiu na medida dos
+anexos enviados, conta como conferido. Antes de repetir um anexo que "falhou", o robô confere se ele não
+entrou mesmo assim (evita duplicar).
+
 ## Estrutura
 
 ```
@@ -359,11 +446,14 @@ src/sap/seletores.py       IDs de tela do SAP
 src/sap/pedidos.py         abrir pedido, listar anexos, anexar (única classe que conhece telas)
 src/sap/dialogo_arquivo.py janela "Abrir" do Windows (pywinauto, em thread)
 src/sap/simulado.py        SAP de mentirinha p/ testes e --simulado
+src/sap/guardiao.py        guardião: aceita os avisos de segurança do SAP GUI durante toda a execução
+scripts/configurar_sap_gui_scripting.py  liga/desliga os avisos "um script quer acessar o SAP GUI"
+scripts/diagnostico_conexao_sap.py       mostra, etapa por etapa, por que a conexão com o SAP falha
 scripts/gerar_base_ficticia.py · scripts/diagnostico_sap.py · scripts/verificar_planilha.py
 src/arquivos/sharepoint_local.py  link do SharePoint → pasta sincronizada; base mais recente
 src/ambiente.py            resolve base e documentos reais (ou para com mensagem clara)
 src/utils/nomes.py         processo→pasta ('/'→'-'), conferência de anexos, normalização do critério
-tests/                     226 testes (base, arquivos, processador, SapPedidos c/ sessão falsa, main ponta a ponta)
+tests/                     291 testes (base, arquivos, processador, SapPedidos c/ sessão falsa, main ponta a ponta)
 ```
 
 ## Próximos passos possíveis

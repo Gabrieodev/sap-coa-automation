@@ -64,9 +64,25 @@ def _conectar_sap_real(cfg, log):
     from src.sap.navegacao import SapNavigation
     from src.sap.pedidos import SapPedidos
     nav = SapNavigation(fechar_menu=teclado.esc, enviar_teclas=teclado.enviar)  # levanta SapNaoAbertoError / SapNaoLogadoError se for o caso
-    dialogo = DialogoArquivo(cfg.timeout_dialogo_arquivo, espera_seguranca=cfg.espera_janela_seguranca)
+    dialogo = DialogoArquivo(cfg.timeout_dialogo_arquivo, espera_seguranca=cfg.espera_janela_seguranca,
+                            log=log, memorizar_decisao=cfg.memorizar_decisao_seguranca)
     return SapPedidos(nav, dialogo, cfg.transacao,
                       cfg.timeout_sap, cfg.coluna_titulo_anexos, log)
+
+
+def _iniciar_guardiao(cfg, log):
+    """Liga o guardião ANTES de qualquer conexão com o SAP: os avisos "um script quer acessar o
+    SAP GUI" aparecem na conexão e bloqueiam a chamada até alguém aceitar."""
+    from src.sap.dialogo_arquivo import AdaptadorPywinauto
+    from src.sap.guardiao import GuardiaoSeguranca
+    try:
+        # Importa o pywinauto AQUI, na thread principal e ANTES de conectar ao SAP (via pywin32): a
+        # ordem de inicializacao do COM fica deterministica, em vez de depender de uma thread.
+        adaptador = AdaptadorPywinauto()
+    except Exception:
+        adaptador = None  # a propria thread do guardiao avisa no log que ficou desativado
+    guardiao = GuardiaoSeguranca(adaptador=adaptador, memorizar=cfg.memorizar_decisao_seguranca, log=log)
+    return guardiao.iniciar()
 
 
 def _sap_real(cfg, log):
@@ -114,12 +130,17 @@ def _executar() -> int:
         return 2
 
     if args.teste_conexao:
+        guardiao = _iniciar_guardiao(cfg, None) if cfg.guardiao_seguranca else None
         try:
             from src.sap.navegacao import SapNavigation
             SapNavigation().abrir_transacao(cfg.transacao)
         except ErroFatal as e:
             print(f"Falha na conexão: {e}")
+            print("Para ver o motivo passo a passo: python scripts\\diagnostico_conexao_sap.py")
             return 2
+        finally:
+            if guardiao is not None:
+                guardiao.parar()
         print(f"Transação {cfg.transacao} aberta com sucesso.")
         return 0
 
@@ -137,6 +158,7 @@ def _executar() -> int:
 
 
 def _rodar(args, cfg, log, ts) -> int:
+    guardiao = None
     try:
         cfg.planilha = resolver_planilha(cfg)
         cfg.raiz_arquivos = resolver_raiz_arquivos(cfg)
@@ -157,6 +179,9 @@ def _rodar(args, cfg, log, ts) -> int:
         log.info("Documentos dos processos: %s", cfg.raiz_arquivos)
         log.info("Status gravado na coluna %r da base (memória do robô: %s)",
                  cfg.col_status, cfg.arquivo_estado)
+        if not args.simulado and cfg.guardiao_seguranca:
+            guardiao = _iniciar_guardiao(cfg, log)
+            log.info("Guardião de segurança do SAP GUI ligado (aceita os avisos sozinho)")
         sap = _sap_simulado() if args.simulado else _sap_real(cfg, log)
         planilha = PlanilhaControle(
             cfg.planilha, cfg.aba, log, col_pedido=cfg.col_pedido, col_processo=cfg.col_processo,
@@ -173,6 +198,9 @@ def _rodar(args, cfg, log, ts) -> int:
     except ErroFatal as e:
         log.critical("Execução não pôde começar/continuar: %s", e)
         return 2
+    finally:
+        if guardiao is not None:
+            guardiao.parar()
 
     log.info("Pastas listadas no SharePoint (plano B de busca por prefixo): %d", provedor.listagens)
     relatorio = gravar_relatorio_csv(cfg.logs_dir, ts, resumo.resultados)

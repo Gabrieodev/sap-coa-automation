@@ -55,7 +55,8 @@ def test_linhas_ja_anexadas_nao_abrem_pasta_nem_pedido(cfg, log):
     r = proc.executar()
     assert [x.item.pedido for x in r.resultados] == ["4500000003"]
     assert prov.consultados == ["P-3"]                      # nem a pasta das outras foi consultada
-    assert [c for c in fab.sap.chamadas if c[0] == "abrir"] == [("abrir", "4500000003")]
+    # (o pedido é reaberto uma vez depois de gravar, para conferir; o que importa é que só ele foi aberto)
+    assert list(dict.fromkeys(c for c in fab.sap.chamadas if c[0] == "abrir")) == [("abrir", "4500000003")]
 
 
 def test_sem_pendencias_nao_conecta_ao_sap(cfg, log):

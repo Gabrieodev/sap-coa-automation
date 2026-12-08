@@ -10,6 +10,10 @@ class SapNaoLogadoError(ErroFatal):
     pass
 
 
+class SapScriptingDesabilitadoError(ErroFatal):
+    """O SAP GUI está aberto, mas o scripting está desligado (o robô não consegue controlá-lo)."""
+
+
 class SessaoSapPerdidaError(ErroFatal):
     """A sessão deixou de responder (fechada, travada ou conexão perdida)."""
 
